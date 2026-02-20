@@ -9,6 +9,12 @@ import {
   getSelectedNodeVersion,
 } from "../utils/helpers.js";
 import { ExecOptionsWithInput } from "../types/index.js";
+import {
+  checkTrusted,
+  trustFile,
+  calculateFileHash,
+  HashAlgorithm,
+} from "../utils/checksum.js";
 
 export function registerScriptTools(server: McpServer): void {
   // Tool to run a Bun script with optimizations
@@ -41,8 +47,20 @@ export function registerScriptTools(server: McpServer): void {
         .number()
         .optional()
         .describe("Timeout in milliseconds after which the process is killed"),
+      verifyChecksum: z
+        .boolean()
+        .optional()
+        .describe("Verify file checksum before execution (checks trusted store)"),
+      expectedHash: z
+        .string()
+        .optional()
+        .describe("Expected SHA256 hash of the script file (optional verification)"),
+      trustOnSuccess: z
+        .boolean()
+        .optional()
+        .describe("Add script to trusted checksums after successful execution"),
     },
-    async ({ scriptPath, bunArgs = [], args = [], stdin, cwd, timeout }) => {
+    async ({ scriptPath, bunArgs = [], args = [], stdin, cwd, timeout, verifyChecksum, expectedHash, trustOnSuccess }) => {
       try {
         // Resolve the absolute path
         const absPath = path.resolve(scriptPath);
@@ -60,6 +78,48 @@ export function registerScriptTools(server: McpServer): void {
               },
             ],
           };
+        }
+
+        // Checksum verification
+        let checksumInfo = "";
+        if (verifyChecksum || expectedHash) {
+          // Check against trusted store if verifyChecksum is true
+          if (verifyChecksum) {
+            const { trusted, result, stored } = await checkTrusted(absPath);
+
+            if (stored && !trusted) {
+              return {
+                isError: true,
+                content: [
+                  {
+                    type: "text" as const,
+                    text: `Checksum verification FAILED!\n\nFile: ${absPath}\nTrusted hash: ${stored.hash}\nCurrent hash: ${result?.actual}\n\nThe script has been modified since it was trusted. Verify the changes or use trust-file-checksum to update.`,
+                  },
+                ],
+              };
+            }
+
+            if (stored) {
+              checksumInfo = `\n[Verified against trusted checksum: ${stored.hash.substring(0, 8)}...]`;
+            }
+          }
+
+          // Check against explicit expected hash
+          if (expectedHash) {
+            const hashResult = await calculateFileHash(absPath, "sha256");
+            if (hashResult.hash !== expectedHash) {
+              return {
+                isError: true,
+                content: [
+                  {
+                    type: "text" as const,
+                    text: `Hash verification FAILED!\n\nFile: ${absPath}\nExpected: ${expectedHash}\nActual: ${hashResult.hash}\n\nThe script file does not match the expected hash.`,
+                  },
+                ],
+              };
+            }
+            checksumInfo = `\n[Verified hash: ${hashResult.hash.substring(0, 8)}...]`;
+          }
         }
 
         // Format command for permission request
@@ -102,6 +162,12 @@ export function registerScriptTools(server: McpServer): void {
 
         const { stdout, stderr } = await execAsync(command, execOptions);
 
+        // Trust file on success if requested
+        if (trustOnSuccess) {
+          await trustFile(absPath, "sha256");
+          checksumInfo += `\n[Script added to trusted checksums]`;
+        }
+
         return {
           content: [
             {
@@ -113,6 +179,14 @@ export function registerScriptTools(server: McpServer): void {
                   {
                     type: "text" as const,
                     text: `Standard Error: ${stderr}`,
+                  },
+                ]
+              : []),
+            ...(checksumInfo
+              ? [
+                  {
+                    type: "text" as const,
+                    text: checksumInfo,
                   },
                 ]
               : []),
@@ -173,8 +247,20 @@ export function registerScriptTools(server: McpServer): void {
         .number()
         .optional()
         .describe("Timeout in milliseconds after which the process is killed"),
+      verifyChecksum: z
+        .boolean()
+        .optional()
+        .describe("Verify file checksum before execution (checks trusted store)"),
+      expectedHash: z
+        .string()
+        .optional()
+        .describe("Expected SHA256 hash of the script file (optional verification)"),
+      trustOnSuccess: z
+        .boolean()
+        .optional()
+        .describe("Add script to trusted checksums after successful execution"),
     },
-    async ({ scriptPath, nodeArgs = [], args = [], stdin, cwd, timeout }) => {
+    async ({ scriptPath, nodeArgs = [], args = [], stdin, cwd, timeout, verifyChecksum, expectedHash, trustOnSuccess }) => {
       try {
         // Resolve the absolute path
         const absPath = path.resolve(scriptPath);
@@ -192,6 +278,48 @@ export function registerScriptTools(server: McpServer): void {
               },
             ],
           };
+        }
+
+        // Checksum verification
+        let checksumInfo = "";
+        if (verifyChecksum || expectedHash) {
+          // Check against trusted store if verifyChecksum is true
+          if (verifyChecksum) {
+            const { trusted, result, stored } = await checkTrusted(absPath);
+
+            if (stored && !trusted) {
+              return {
+                isError: true,
+                content: [
+                  {
+                    type: "text" as const,
+                    text: `Checksum verification FAILED!\n\nFile: ${absPath}\nTrusted hash: ${stored.hash}\nCurrent hash: ${result?.actual}\n\nThe script has been modified since it was trusted. Verify the changes or use trust-file-checksum to update.`,
+                  },
+                ],
+              };
+            }
+
+            if (stored) {
+              checksumInfo = `\n[Verified against trusted checksum: ${stored.hash.substring(0, 8)}...]`;
+            }
+          }
+
+          // Check against explicit expected hash
+          if (expectedHash) {
+            const hashResult = await calculateFileHash(absPath, "sha256");
+            if (hashResult.hash !== expectedHash) {
+              return {
+                isError: true,
+                content: [
+                  {
+                    type: "text" as const,
+                    text: `Hash verification FAILED!\n\nFile: ${absPath}\nExpected: ${expectedHash}\nActual: ${hashResult.hash}\n\nThe script file does not match the expected hash.`,
+                  },
+                ],
+              };
+            }
+            checksumInfo = `\n[Verified hash: ${hashResult.hash.substring(0, 8)}...]`;
+          }
         }
 
         // Format command for permission request
@@ -261,6 +389,12 @@ export function registerScriptTools(server: McpServer): void {
 
         const { stdout, stderr } = await execAsync(execCommand, execOptions);
 
+        // Trust file on success if requested
+        if (trustOnSuccess) {
+          await trustFile(absPath, "sha256");
+          checksumInfo += `\n[Script added to trusted checksums]`;
+        }
+
         return {
           content: [
             {
@@ -272,6 +406,14 @@ export function registerScriptTools(server: McpServer): void {
                   {
                     type: "text" as const,
                     text: `Standard Error: ${stderr}`,
+                  },
+                ]
+              : []),
+            ...(checksumInfo
+              ? [
+                  {
+                    type: "text" as const,
+                    text: checksumInfo,
                   },
                 ]
               : []),
