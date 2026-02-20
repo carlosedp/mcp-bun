@@ -11,6 +11,12 @@ import {
   getSelectedNodeVersion,
   getSelectedBunVersion,
 } from "../utils/helpers.js";
+import {
+  checkTrusted,
+  trustFile,
+  calculateFileHash,
+  HashAlgorithm,
+} from "../utils/checksum.js";
 
 export function registerServerTools(server: McpServer): void {
   // Tool to start a Bun server in the background
@@ -50,6 +56,18 @@ export function registerServerTools(server: McpServer): void {
         })
         .optional()
         .describe("Bun optimization options"),
+      verifyChecksum: z
+        .boolean()
+        .optional()
+        .describe("Verify script checksum before starting server"),
+      expectedHash: z
+        .string()
+        .optional()
+        .describe("Expected SHA256 hash of the server script"),
+      trustOnSuccess: z
+        .boolean()
+        .optional()
+        .describe("Add script to trusted checksums after successful start"),
     },
     async ({
       scriptPath,
@@ -58,6 +76,9 @@ export function registerServerTools(server: McpServer): void {
       args = [],
       cwd,
       optimizations = {},
+      verifyChecksum,
+      expectedHash,
+      trustOnSuccess,
     }) => {
       try {
         // Resolve the absolute path
@@ -76,6 +97,43 @@ export function registerServerTools(server: McpServer): void {
               },
             ],
           };
+        }
+
+        // Checksum verification
+        let checksumInfo = "";
+        if (verifyChecksum || expectedHash) {
+          if (verifyChecksum) {
+            const { trusted, result, stored } = await checkTrusted(absPath);
+            if (stored && !trusted) {
+              return {
+                isError: true,
+                content: [
+                  {
+                    type: "text" as const,
+                    text: `Checksum verification FAILED!\n\nFile: ${absPath}\nTrusted hash: ${stored.hash}\nCurrent hash: ${result?.actual}\n\nThe server script has been modified since it was trusted.`,
+                  },
+                ],
+              };
+            }
+            if (stored) {
+              checksumInfo = `\n[Verified against trusted checksum: ${stored.hash.substring(0, 8)}...]`;
+            }
+          }
+          if (expectedHash) {
+            const hashResult = await calculateFileHash(absPath, "sha256");
+            if (hashResult.hash !== expectedHash) {
+              return {
+                isError: true,
+                content: [
+                  {
+                    type: "text" as const,
+                    text: `Hash verification FAILED!\n\nFile: ${absPath}\nExpected: ${expectedHash}\nActual: ${hashResult.hash}`,
+                  },
+                ],
+              };
+            }
+            checksumInfo = `\n[Verified hash: ${hashResult.hash.substring(0, 8)}...]`;
+          }
         }
 
         // Build optimized bun arguments
@@ -197,6 +255,12 @@ export function registerServerTools(server: McpServer): void {
           }
         });
 
+        // Trust file on success if requested
+        if (trustOnSuccess) {
+          await trustFile(absPath, "sha256");
+          checksumInfo += `\n[Server script added to trusted checksums]`;
+        }
+
         return {
           content: [
             {
@@ -208,7 +272,7 @@ export function registerServerTools(server: McpServer): void {
                   .filter(([_, v]) => v)
                   .map(([k]) => k)
                   .join(", ") || "none"
-              }\n\nYou can view server status with the list-servers tool and stop it with the stop-server tool.`,
+              }${checksumInfo}\n\nYou can view server status with the list-servers tool and stop it with the stop-server tool.`,
             },
           ],
         };
@@ -253,8 +317,20 @@ export function registerServerTools(server: McpServer): void {
         .array(z.string())
         .optional()
         .describe("Optional arguments to pass to the server script"),
+      verifyChecksum: z
+        .boolean()
+        .optional()
+        .describe("Verify script checksum before starting server"),
+      expectedHash: z
+        .string()
+        .optional()
+        .describe("Expected SHA256 hash of the server script"),
+      trustOnSuccess: z
+        .boolean()
+        .optional()
+        .describe("Add script to trusted checksums after successful start"),
     },
-    async ({ scriptPath, serverName, nodeArgs = [], args = [], cwd }) => {
+    async ({ scriptPath, serverName, nodeArgs = [], args = [], cwd, verifyChecksum, expectedHash, trustOnSuccess }) => {
       try {
         // Resolve the absolute path
         const absPath = path.resolve(scriptPath);
@@ -272,6 +348,43 @@ export function registerServerTools(server: McpServer): void {
               },
             ],
           };
+        }
+
+        // Checksum verification
+        let checksumInfo = "";
+        if (verifyChecksum || expectedHash) {
+          if (verifyChecksum) {
+            const { trusted, result, stored } = await checkTrusted(absPath);
+            if (stored && !trusted) {
+              return {
+                isError: true,
+                content: [
+                  {
+                    type: "text" as const,
+                    text: `Checksum verification FAILED!\n\nFile: ${absPath}\nTrusted hash: ${stored.hash}\nCurrent hash: ${result?.actual}\n\nThe server script has been modified since it was trusted.`,
+                  },
+                ],
+              };
+            }
+            if (stored) {
+              checksumInfo = `\n[Verified against trusted checksum: ${stored.hash.substring(0, 8)}...]`;
+            }
+          }
+          if (expectedHash) {
+            const hashResult = await calculateFileHash(absPath, "sha256");
+            if (hashResult.hash !== expectedHash) {
+              return {
+                isError: true,
+                content: [
+                  {
+                    type: "text" as const,
+                    text: `Hash verification FAILED!\n\nFile: ${absPath}\nExpected: ${expectedHash}\nActual: ${hashResult.hash}`,
+                  },
+                ],
+              };
+            }
+            checksumInfo = `\n[Verified hash: ${hashResult.hash.substring(0, 8)}...]`;
+          }
         }
 
         // Format command for permission request
@@ -385,11 +498,17 @@ export function registerServerTools(server: McpServer): void {
           }
         });
 
+        // Trust file on success if requested
+        if (trustOnSuccess) {
+          await trustFile(absPath, "sha256");
+          checksumInfo += `\n[Server script added to trusted checksums]`;
+        }
+
         return {
           content: [
             {
               type: "text" as const,
-              text: `Server started successfully!\n\nServer ID: ${serverId}\nName: ${displayName}\nPID: ${serverProcess.pid}\nCommand: ${command}\nWorking directory: ${workingDir}\n\nYou can view server status with the list-servers tool and stop it with the stop-server tool.`,
+              text: `Server started successfully!\n\nServer ID: ${serverId}\nName: ${displayName}\nPID: ${serverProcess.pid}\nCommand: ${command}\nWorking directory: ${workingDir}${checksumInfo}\n\nYou can view server status with the list-servers tool and stop it with the stop-server tool.`,
             },
           ],
         };

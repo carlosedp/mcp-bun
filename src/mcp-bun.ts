@@ -10,6 +10,7 @@ import { registerScriptTools } from "./tools/run-scripts.js";
 import { registerBunTools } from "./tools/bun-tools.js";
 import { registerBunOptimizationTools } from "./tools/bun-optimization-tools.js";
 import { registerServerTools } from "./tools/server-tools.js";
+import { registerChecksumTools } from "./tools/checksum-tools.js";
 import { registerBunScriptsResource } from "./resources/npm-scripts.js";
 
 // Read package.json at runtime
@@ -30,6 +31,7 @@ registerScriptTools(server);
 registerBunTools(server);
 registerBunOptimizationTools(server);
 registerServerTools(server);
+registerChecksumTools(server);
 registerBunScriptsResource(server);
 
 // Start the server
